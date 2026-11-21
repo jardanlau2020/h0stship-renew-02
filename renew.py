@@ -43,6 +43,10 @@ TOPUP_GOAL_DAYS = env.get_int("TOPUP_GOAL_DAYS", 28)
 SERVICE = "Host-Ship"
 
 
+class CaptchaRequired(RuntimeError):
+    """面板登录接口要求 Cloudflare Turnstile，纯 API 登录在 CI 里过不了。"""
+
+
 def log(msg: str) -> None:
     print(msg, flush=True)
 
@@ -71,7 +75,9 @@ def login():
         # 舊碼 raise 之後，下面 sanctum/帳密登入路永遠行唔到 —— 即使日後補咗
         # PANEL_USER / PANEL_PASS 都一樣卡死（run 43710410954：HTTP 401
         # AuthenticationException）。有帳密就落去試，冇就拋一條明確可執行嘅錯。
-        log(f"⚠️ cookie 模式驗證失敗 → HTTP {r.status_code}: {(r.text or '')[:150]}")
+        log(f"⚠️ cookie 模式驗證失敗 → HTTP {r.status_code}")
+        log(f"   URL: {PANEL}/api/client/account")
+        log(f"   detail: {(r.text or '')[:500]}")
         if not (USER and PASS):
             raise RuntimeError(
                 f"JEXACTYL_SESSION 已失效（HTTP {r.status_code}），且無 PANEL_USER / "
@@ -94,7 +100,15 @@ def login():
                 headers={"X-XSRF-TOKEN": xsrf, "Referer": f"{PANEL}/auth/login"},
                 allow_redirects=False)
     if r.status_code != 200:
-        raise RuntimeError(f"登录失败 → HTTP {r.status_code}: {(r.text or '')[:200]}")
+        body = (r.text or "").strip()
+        # 不截断：先把完整诊断打到日志（report 那边还会 shorten，日志才是排查用的）
+        log(f"❌ 登录失败 → HTTP {r.status_code}")
+        log(f"   URL: {PANEL}/auth/login")
+        log(f"   请求字段: user, password（值不打印）| X-XSRF-TOKEN 长度={len(xsrf)}")
+        log(f"   detail: {body[:500]}")
+        if "captcha" in body.lower():
+            raise CaptchaRequired(body[:500])
+        raise RuntimeError(f"登录失败 → HTTP {r.status_code}: {body[:200]}")
 
     data = (r.json().get("data") or {}) if r.text else {}
     if not data.get("complete") and not data.get("user"):
@@ -241,8 +255,18 @@ def main() -> int:
     except TransientError as exc:
         report.add("登录", Outcome.TRANSIENT, detail=str(exc))
         return report.finish()
+    except CaptchaRequired as exc:
+        # 面板登录接口要 Turnstile，纯 API 过不了（假帐密也回同一个错，见 login() 注释）。
+        # 这条不是「凭证错」，别再让人去改密码；能给的就是换 cookie。
+        log("❌ 面板登录接口要求 Turnstile captcha，CI 环境无法通过")
+        log(f"   detail: {str(exc)[:500]}")
+        report.add("登录", Outcome.FAILED,
+                   detail="登录接口要 Turnstile captcha（CI 过不了）→ 请提供新的 "
+                          "JEXACTYL_SESSION cookie（面板 F12 → Cookie）")
+        return report.finish()
     except Exception as exc:
-        report.add("登录", Outcome.FAILED, detail=str(exc)[:150])
+        log(f"❌ 登录异常: {type(exc).__name__}: {str(exc)[:500]}")
+        report.add("登录", Outcome.FAILED, detail=str(exc)[:500])
         return report.finish()
 
     for sid in SERVER_IDS:
