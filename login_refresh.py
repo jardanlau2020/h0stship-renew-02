@@ -172,30 +172,42 @@ def main():
         cookies = {c["name"]: c["value"] for c in sb.driver.get_cookies()}
         log(f"✅ 登录成功，拿到 {len(cookies)} 个 cookie")
 
-        # 打印可复制的值（这是 secret 的值，本来就要给老板看；日志里会由 GitHub 自动 mask 已知 secret）
-        for name in WANT:
-            for k, v in cookies.items():
-                if k == name or (name.endswith("_") and k.startswith(name)):
-                    log(f"   {k} = {v}")
-
         sess = cookies.get("jexactyl_session", "")
         rem = next((v for k, v in cookies.items() if k.startswith("remember_web_")), "")
 
-        print("\n" + "=" * 60, flush=True)
-        print("复制下面两行，分别存进 secret：", flush=True)
-        print(f"JEXACTYL_SESSION = {sess}", flush=True)
-        if rem:
-            print(f"REMEMBER_WEB = {rem}", flush=True)
-            print("（REMEMBER_WEB 是可选项，寿命比 jexactyl_session 长；"
-                  "renew.py 目前只认 JEXACTYL_SESSION）", flush=True)
-        print("=" * 60, flush=True)
+        # 冷王 2026-11-21 指出：GitHub 只 mask「job 启动时已注册的 secret 旧值」，
+        # 这里是新值，不在 mask 表里 —— 直接 print 会以明文落在 Actions 日志 +
+        # artifact（默认 90 天）。为了换掉一个可能过期的凭证，把新凭证明文存 90 天，
+        # 是唯一一件「省 10 分钟、赔一个凭证」的事。
+        # 所以：值只写文件（artifact retention-days: 1），日志里连 add-mask 都不用，
+        # 因为压根不打印。
+        if not sess:
+            log(f"❌ 登录成功但没拿到 jexactyl_session，cookie 名可能变了："
+                f"{sorted(cookies.keys())}")
+            return 7
 
-        # 机器可读的摘要，便于后续自动回写
+        with open("cookies.txt", "w", encoding="utf-8") as fh:
+            fh.write(f"JEXACTYL_SESSION={sess}\n")
+            if rem:
+                fh.write(f"REMEMBER_WEB={rem}\n")
+        try:
+            os.chmod("cookies.txt", 0o600)
+        except Exception:
+            pass
+
+        log("cookie 已写入 cookies.txt（只进 artifact，保留 1 天；不进日志）")
+        log(f"   jexactyl_session len={len(sess)}")
+        if rem:
+            log(f"   remember_web len={len(rem)}")
+        log(f"   全部 cookie 名：{sorted(cookies.keys())}")
+
+        # 机器可读摘要（不含值）
         print("PROBE_RESULT_JSON " + json.dumps({
             "ok": True,
             "cookie_names": sorted(cookies.keys()),
             "has_session": bool(sess),
             "has_remember": bool(rem),
+            "session_len": len(sess),
         }), flush=True)
         return 0
 
