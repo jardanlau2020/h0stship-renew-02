@@ -1,0 +1,77 @@
+name: 登录页 Turnstile 探针
+
+# 只诊断，不改业务。手动触发一次，看 /auth/login 的 Turnstile 能不能用
+# 「系统级鼠标点击」通过（orihost run 44894132904 验证过的那套）。
+#
+# 判据：
+#   有 ts_iframe + token 非空 → 可以搬进主流程，cookie 自维护
+#   有 ts_iframe + token 恒 0 → 点击无效，换策略
+#   ts_iframe = 0            → CF 不下发，代码层无解，回退手动换 cookie
+
+on:
+  workflow_dispatch:
+    inputs:
+      dry:
+        description: "只过盾不提交登录"
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hostship-login-probe
+  cancel-in-progress: false
+
+jobs:
+  probe:
+    name: 探针
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: 检出
+        uses: actions/checkout@v7
+
+      - name: 装 Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+
+      - name: 装图形依赖与 Xvfb
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y xvfb x11-utils libgbm1 fonts-noto-cjk
+          which Xvfb || exit 1
+          which xvfb-run || exit 1
+
+      - name: 装 seleniumbase
+        run: |
+          python -m pip install --upgrade pip
+          pip install 'seleniumbase==4.58.3'
+          python -c "import seleniumbase; print('seleniumbase', seleniumbase.__version__)"
+
+      - name: 跑探针
+        env:
+          PANEL_URL: ${{ secrets.PANEL_URL }}
+          PANEL_USER: ${{ secrets.PANEL_USER }}
+          PANEL_PASS: ${{ secrets.PANEL_PASS }}
+          PROBE_DRY: ${{ github.event.inputs.dry == 'true' && '1' || '' }}
+        run: |
+          set +e
+          timeout -k 10 600 xvfb-run -a --server-args="-screen 0 1920x1080x24" \
+            python probe_login.py > probe.log 2>&1
+          rc=$?
+          echo "probe exit code: $rc"
+          cat probe.log
+          exit $rc
+
+      - name: 上传日志与截图
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: probe-output
+          path: |
+            probe.log
+            probe_fail.png
+          if-no-files-found: ignore
