@@ -60,16 +60,25 @@ def login():
         s = build_session()
         s.cookies.set("jexactyl_session", cookie, domain="panel.host-ship.com", path="/")
         r = request(s, "GET", f"{PANEL}/api/client/account")
-        if r.status_code != 200:
+        if r.status_code == 200:
+            try:
+                who = (r.json().get("attributes") or {}).get("username", "")
+            except Exception:
+                who = ""
+            log(f"✅ cookie 登入成功: {who}")
+            return s
+        # 2026-11-21：cookie 失效唔再直接 raise。
+        # 舊碼 raise 之後，下面 sanctum/帳密登入路永遠行唔到 —— 即使日後補咗
+        # PANEL_USER / PANEL_PASS 都一樣卡死（run 43710410954：HTTP 401
+        # AuthenticationException）。有帳密就落去試，冇就拋一條明確可執行嘅錯。
+        log(f"⚠️ cookie 模式驗證失敗 → HTTP {r.status_code}: {(r.text or '')[:150]}")
+        if not (USER and PASS):
             raise RuntimeError(
-                f"cookie 模式驗證失敗 → HTTP {r.status_code}: {(r.text or '')[:150]}"
+                f"JEXACTYL_SESSION 已失效（HTTP {r.status_code}），且無 PANEL_USER / "
+                "PANEL_PASS 可自動重登 → 請人手登入面板，將新的 jexactyl_session 寫入 "
+                "secret JEXACTYL_SESSION"
             )
-        try:
-            who = (r.json().get("attributes") or {}).get("username", "")
-        except Exception:
-            who = ""
-        log(f"✅ cookie 登入成功: {who}")
-        return s
+        log("↩️ 改用帳密登入（PANEL_USER / PANEL_PASS）")
 
     s = build_session()
     r = request(s, "GET", f"{PANEL}/sanctum/csrf-cookie")
