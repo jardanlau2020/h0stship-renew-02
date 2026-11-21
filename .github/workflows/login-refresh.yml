@@ -63,7 +63,11 @@ jobs:
         uses: actions/upload-artifact@v7
         with:
           name: login-output
+          # 冷王 2026-11-21：cookies.txt 里有明文凭证，artifact 默认留 90 天太长，
+          # 缩到 1 天。日志文件里没有明文（脚本只打印长度，不打印值）。
+          retention-days: 1
           path: |
             login.log
+            cookies.txt
             login_fail.png
           if-no-files-found: ignore
