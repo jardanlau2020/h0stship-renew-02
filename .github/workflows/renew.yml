@@ -1,11 +1,12 @@
 ﻿name: Host-Ship 自动续约 02
 
 on:
-  schedule:
-    # 每 3 日 1 次（UTC 04:17 = 北京 12:17，避开整点）—— 02 帳號（mrlau801r）。
-    # 2026-11-21：cookie 实测只活 6 日，原来 7 日一轮永远差一天，结构性必死。
-    # 压到 3 日一轮，漏跑一轮也还有余量；到期预警见 login-refresh.yml 的 guard job。
-    - cron: '17 */3 * * *'
+  # 2026-11-21：02 账号（mrlau801r）账密未到位，secret 里的 PANEL_USER/PANEL_PASS 实际是
+  # 01 的 jardanlau 帐号（见 PR 描述里的指纹比对），SERVER_IDS 又是另一个账号的 id，
+  # 每 3 日跑一次只会 404，纯噪音。定时先停，workflow_dispatch 保留；
+  # 账密与 server id 到位后把下面两行取消注释即可恢复 3 日一轮。
+  # schedule:
+  #   - cron: '17 */3 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
