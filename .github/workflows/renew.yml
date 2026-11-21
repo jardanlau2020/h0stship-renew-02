@@ -1,12 +1,12 @@
 ﻿name: Host-Ship 自动续约 02
 
 on:
-  # 2026-11-21：02 账号（mrlau801r）账密未到位，secret 里的 PANEL_USER/PANEL_PASS 实际是
-  # 01 的 jardanlau 帐号（见 PR 描述里的指纹比对），SERVER_IDS 又是另一个账号的 id，
-  # 每 3 日跑一次只会 404，纯噪音。定时先停，workflow_dispatch 保留；
-  # 账密与 server id 到位后把下面两行取消注释即可恢复 3 日一轮。
-  # schedule:
-  #   - cron: '17 */3 * * *'
+  # 2026-11-21：02 已激活 —— 账号 mrlau801r（登录用 mrlau801@gmail.com），
+  # 服务器 85da6eeb（剩余 1 天，已续），恢复 3 日一轮。
+  # 历史：此前 secret 里是 01 的 jardanlau 账密 + 另一账号的 server id，每 3 日 404，
+  # 曾临时停掉定时（PR #6）；账密与 server id 到位后按计划开回。
+  schedule:
+    - cron: '17 */3 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
