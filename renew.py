@@ -1,4 +1,4 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 # -*- coding: utf-8 -*-
 """Host-Ship (Jexactyl/Pterodactyl 系) 自动续约 —— 已迁移到 renew-kit。
 
@@ -77,6 +77,19 @@ AUTH_PASSWORD = "password"
 STATE_FILE = env.get("HS_UPSTREAM_STATE", "hs_upstream_state.json")
 UPSTREAM_STREAK_THRESHOLD = env.get_int("UPSTREAM_STREAK_THRESHOLD", 3)
 
+# ══════════════════ 2026-12-13 催办阈值：剩 > N 日不推 TG ══════════════════
+# 12-13 14:02 实况：cookie 到期 → 本轮 renew 失败 → 回退账密又被 Turnstile 挡 →
+# 推「请配置 HS_API_KEY / 有 1 台需要人工处理」，而 30 秒后 login-refresh 已经自愈，
+# 手动重跑一次直接 renewal 13 → 14。老板定的规矩是「剩 1 天半以内才催」，这条不满足。
+# 所以：失败但上次已知剩余天数 > ALERT_BELOW_DAYS 时，本轮只写日志、不推 TG；
+# last_days 靠 cache 跨 run 传递。已知天数读不到时照旧告警 —— 不许把异常藏掉。
+ALERT_BELOW_DAYS = env.get_int("ALERT_BELOW_DAYS", 2)
+
+#: 本 run 从面板读到的最新剩余天数（读到才更新，用于催办判定）
+LAST_SEEN_DAYS: int | None = None
+#: cookie 模式是否试过并失败（决定失败文案说不说得准）
+COOKIE_FAILED = False
+
 
 def _load_state() -> dict:
     try:
@@ -133,11 +146,24 @@ def finalize(report: RenewReport) -> int:
             alerted = True
             log(f"  🚨 连续 {streak} 轮上游不可达，升级告警（本轮只发一次）")
 
+    last_days = LAST_SEEN_DAYS if LAST_SEEN_DAYS is not None else st.get("last_days")
+    if LAST_SEEN_DAYS is not None:
+        st["last_days"] = LAST_SEEN_DAYS
+        st["last_days_at"] = time.strftime("%Y-%m-%d %H:%M:%S")
+
     st.update(upstream_streak=streak, upstream_alerted=alerted,
               last_run=time.strftime("%Y-%m-%d %H:%M:%S"), last_worst=worst.value)
     _save_state(st)
 
-    notify.send(text)
+    # 催办闸门：本轮非绿，但面板上次已知剩余天数仍多于阈值 → 下一轮自愈会补，不打扰人。
+    if exit_code != 0 and isinstance(last_days, int) and last_days > ALERT_BELOW_DAYS:
+        log(f"  🔇 剩 {last_days} 日 > 催办阈值 {ALERT_BELOW_DAYS} 日 → 本轮不推 TG，"
+            f"等下一轮 cron / 自愈补上")
+        log("  ── 本应推送的内容 ──")
+        for line in text.splitlines():
+            log("  | " + line)
+    else:
+        notify.send(text)
     # 落判据给 renew-kit 的 Gate 步骤读。口径与最终 exit_code 对齐：
     # 上游不可达被本仓提级成 exit 1，判据也要落 FAILED，不能按 worst=TRANSIENT 放绿。
     gate_outcome = Outcome.FAILED if upstream_down else worst
@@ -188,6 +214,7 @@ def login_api_key():
 
 def login_cookie():
     """舊路徑：cookie 模式（JEXACTYL_SESSION）。返回 session 或 None。"""
+    global COOKIE_FAILED
     cookie = env.get("JEXACTYL_SESSION", "")
     if not cookie:
         return None
@@ -199,6 +226,7 @@ def login_cookie():
         return s
     log(f"⚠️ cookie 模式驗證失敗 → HTTP {r.status_code}")
     log(f"   detail: {(r.text or '')[:300]}")
+    COOKIE_FAILED = True
     return None
 
 
@@ -441,10 +469,14 @@ def main() -> int:
         # 这条不是「凭证错」，别再让人去改密码；能给的就是换 cookie 或上 API Key。
         log("❌ 面板登录接口要求 Turnstile captcha，CI 环境无法通过")
         log(f"   detail: {str(exc)[:500]}")
+        if COOKIE_FAILED:
+            why = ("JEXACTYL_SESSION 已失效（cookie 验证失败）→ 回退账密又被 Turnstile 挡住；"
+                   "login-refresh 会自己回写新 cookie")
+        else:
+            why = "登录接口要 Turnstile captcha（CI 过不了）"
         report.add("登录", Outcome.FAILED,
-                   detail="登录接口要 Turnstile captcha（CI 过不了）→ 请配置 HS_API_KEY "
-                          "（面板 Account → API 建 Client API Key），或提供新的 "
-                          "JEXACTYL_SESSION cookie")
+                   detail=f"{why} → 根治：在本账号面板 Account → API 建 Client API Key"
+                          "（ptlc_ 开头）写进 HS_API_KEY")
         return finalize(report)
     except Exception as exc:
         log(f"❌ 登录异常: {type(exc).__name__}: {str(exc)[:500]}")
@@ -470,6 +502,10 @@ def main() -> int:
         renewal = attrs.get("renewal")
         renewable = attrs.get("renewable")
         log(f"  名称: {name} | renewable={renewable} | renewal={renewal}")
+        global LAST_SEEN_DAYS
+        _seen = _days_left(renewal)
+        if _seen is not None:
+            LAST_SEEN_DAYS = _seen
 
         if not renewable:
             report.add(name, Outcome.SKIPPED, expire=renewal, detail="暂不可续 (renewable=false)")
@@ -508,3 +544,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+
