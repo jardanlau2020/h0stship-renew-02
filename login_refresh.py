@@ -196,6 +196,25 @@ def _gh(method: str, url: str, payload=None):
         return 0, f"NET-ERR {e}"
 
 
+def _gh_retry(method: str, url: str, payload=None, tries: int = 3):
+    """_gh 加退避重试：只对网络层失败（status 0）和 5xx 重试，4xx 直接返回。
+
+    2026-12-14 实况：runner 上 PUT secret 恰好卡满 30s 超时 → 返回 HTTP 0，
+    而同一秒 GET public-key 是正常的。一次网络抖动不该让整条回写链失效 ——
+    失败一次就意味着 cookie 只能留在 artifact（1 天），要人来手工补。
+    """
+    st, body = 0, ""
+    for i in range(tries):
+        st, body = _gh(method, url, payload)
+        if st != 0 and st < 500:
+            return st, body
+        if i + 1 < tries:
+            wait = 3 * (i + 1)
+            log(f"   \u26a0\ufe0f GitHub API {method} 失败（HTTP {st}），{wait}s 后重试 {i + 2}/{tries}")
+            time.sleep(wait)
+    return st, body
+
+
 def writeback_secret(value: str) -> tuple[bool, str]:
     """把新 cookie 写回 JEXACTYL_SESSION。值不落日志、不落盘。
 
@@ -217,9 +236,9 @@ def writeback_secret(value: str) -> tuple[bool, str]:
     except Exception as exc:
         return False, f"PyNaCl 不可用：{str(exc)[:120]}"
 
-    st, body = _gh("GET", f"https://api.github.com/repos/{GH_REPO}/actions/secrets/public-key")
+    st, body = _gh_retry("GET", f"https://api.github.com/repos/{GH_REPO}/actions/secrets/public-key")
     if st != 200:
-        return False, f"取 public-key → HTTP {st}"
+        return False, f"取 public-key → HTTP {st} {body[:80]}"
     try:
         meta = json.loads(body)
         key_b64, key_id = meta["key"], meta["key_id"]
@@ -233,11 +252,11 @@ def writeback_secret(value: str) -> tuple[bool, str]:
     except Exception as exc:
         return False, f"加密失败：{str(exc)[:120]}"
 
-    st, body = _gh("PUT",
-                   f"https://api.github.com/repos/{GH_REPO}/actions/secrets/{WRITEBACK_SECRET}",
-                   {"encrypted_value": encrypted, "key_id": key_id})
+    st, body = _gh_retry("PUT",
+                         f"https://api.github.com/repos/{GH_REPO}/actions/secrets/{WRITEBACK_SECRET}",
+                         {"encrypted_value": encrypted, "key_id": key_id})
     if st not in (200, 201, 204):
-        return False, f"写 secret → HTTP {st}"
+        return False, f"写 secret → HTTP {st} {body[:80]}"
     log(f"✅ secret {WRITEBACK_SECRET} 已回写（值不打印，长度 {len(value)}）")
 
     # 回读一次 updated_at 作为「真的写进去了」的硬证据（只看时间戳，不看值）。
@@ -604,9 +623,17 @@ def login_mode() -> int:
                f"推算有效期至：{datetime.fromtimestamp(exp):%Y-%m-%d %H:%M}")
         else:
             # 登录成功但没写进去 = 仍然要人手工，必须报出来，不能静默。
+            # 2026-12-14：原先一律提示「查 GH_PAT 权限」，但当天真正的失败是
+            # 网络超时（HTTP 0），PAT 权限本身是好的 —— 提示要按原因分开给。
+            if "HTTP 0" in why or "NET-ERR" in why:
+                hint = ("👉 网络层失败（GitHub API 超时/重置，已重试 3 次）。"
+                        "新 cookie 只在 artifact 里保留 1 天：重跑本 workflow，"
+                        "或把 cookies.txt 里的 JEXACTYL_SESSION 手工粘进 secret。")
+            else:
+                hint = (f"👉 请检查 {GH_REPO} 的 secret GH_PAT 权限"
+                        f"（需 Secrets: Read and write）")
             tg(f"⚠️ <b>Host-Ship cookie 刷新成功，但回写 secret 失败</b>\n"
-               f"刷新时间：{now_txt}\n原因：{why}\n"
-               f"👉 请检查 {GH_REPO} 的 secret GH_PAT 权限（需 Secrets: Read and write）")
+               f"刷新时间：{now_txt}\n原因：{why}\n{hint}")
 
         # 机器可读摘要（不含值）
         print("PROBE_RESULT_JSON " + json.dumps({
